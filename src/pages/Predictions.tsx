@@ -9,7 +9,7 @@ import type { Match, Prediction, Stage } from '../types'
 const STAGE_ORDER: Stage[] = ['group', 'r32', 'r16', 'qf', 'sf', 'final']
 
 export function Predictions() {
-  const { player } = useAuth()
+  const { player, loading: authLoading } = useAuth()
   const navigate = useNavigate()
   const [matches, setMatches] = useState<Match[]>([])
   const [predictions, setPredictions] = useState<Map<string, Prediction>>(new Map())
@@ -18,9 +18,10 @@ export function Predictions() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    if (authLoading) return
     if (!player) { navigate('/login'); return }
     loadData()
-  }, [player])
+  }, [player, authLoading])
 
   async function loadData() {
     setLoading(true)

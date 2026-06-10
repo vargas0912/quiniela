@@ -31,11 +31,14 @@ export function Admin() {
   const [togglingAdmin, setTogglingAdmin] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'pending' | 'played'>('pending')
 
+  const { loading: authLoading } = useAuth()
+
   useEffect(() => {
+    if (authLoading) return
     if (!player) { navigate('/login'); return }
     if (!player.is_admin) { navigate('/'); return }
     loadAll()
-  }, [player])
+  }, [player, authLoading])
 
   async function loadAll() {
     setLoading(true)
