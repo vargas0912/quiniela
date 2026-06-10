@@ -1,34 +1,47 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CheckCircle, Clock, Lock, Unlock, AlertCircle, Users } from 'lucide-react'
+import { CheckCircle, Clock, Lock, Unlock, AlertCircle, Users, Shield, ShieldOff, Trophy, Target, CalendarDays } from 'lucide-react'
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { calculatePoints } from '../lib/scoring'
 import { getFlag } from '../data/wc2026'
-import type { Match, Prediction, Stage } from '../types'
+import type { Match, Player, Prediction, Stage } from '../types'
 
 interface MatchWithPreds extends Match {
   predictions?: Prediction[]
 }
 
+interface PlayerWithStats extends Player {
+  prediction_count: number
+}
+
 export function Admin() {
   const { player } = useAuth()
   const navigate = useNavigate()
+  const [tab, setTab] = useState<'matches' | 'players'>('matches')
   const [matches, setMatches] = useState<MatchWithPreds[]>([])
+  const [players, setPlayers] = useState<PlayerWithStats[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<MatchWithPreds | null>(null)
   const [homeInput, setHomeInput] = useState('')
   const [awayInput, setAwayInput] = useState('')
   const [saving, setSaving] = useState(false)
+  const [togglingAdmin, setTogglingAdmin] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'pending' | 'played'>('pending')
 
   useEffect(() => {
     if (!player) { navigate('/login'); return }
     if (!player.is_admin) { navigate('/'); return }
-    loadMatches()
+    loadAll()
   }, [player])
+
+  async function loadAll() {
+    setLoading(true)
+    await Promise.all([loadMatches(), loadPlayers()])
+    setLoading(false)
+  }
 
   async function loadMatches() {
     const { data } = await supabase
@@ -36,7 +49,43 @@ export function Admin() {
       .select('*')
       .order('match_order')
     if (data) setMatches(data as Match[])
-    setLoading(false)
+  }
+
+  async function loadPlayers() {
+    const { data: playersData } = await supabase
+      .from('players')
+      .select('*')
+      .order('total_points', { ascending: false })
+
+    if (!playersData) return
+
+    // Count predictions per player
+    const { data: predCounts } = await supabase
+      .from('predictions')
+      .select('player_id')
+
+    const countMap = new Map<string, number>()
+    for (const p of predCounts ?? []) {
+      countMap.set(p.player_id, (countMap.get(p.player_id) ?? 0) + 1)
+    }
+
+    setPlayers(
+      (playersData as Player[]).map(p => ({
+        ...p,
+        prediction_count: countMap.get(p.id) ?? 0,
+      }))
+    )
+  }
+
+  async function toggleAdmin(target: PlayerWithStats) {
+    if (target.id === player?.id) return // No puedes quitarte admin a ti mismo
+    setTogglingAdmin(target.id)
+    await supabase
+      .from('players')
+      .update({ is_admin: !target.is_admin })
+      .eq('id', target.id)
+    await loadPlayers()
+    setTogglingAdmin(null)
   }
 
   async function openMatch(match: MatchWithPreds) {
@@ -115,34 +164,154 @@ export function Admin() {
 
   return (
     <div className="animate-fade-in">
-      <div className="mb-8 flex items-center justify-between flex-wrap gap-4">
+      {/* Header */}
+      <div className="mb-6 flex items-center justify-between flex-wrap gap-4">
         <div>
-          <h1 className="text-3xl font-black text-white mb-1 flex items-center gap-2">
-            Panel de administración
-          </h1>
+          <h1 className="text-3xl font-black text-white mb-1">Panel de administración</h1>
           <p className="text-gray-400 text-sm flex items-center gap-1">
             <AlertCircle size={13} className="text-gold-400" />
             Solo visible para administradores
           </p>
         </div>
+        <div className="flex items-center gap-3 text-sm text-gray-400">
+          <span className="flex items-center gap-1.5"><Users size={14} /> {players.length} participantes</span>
+          <span className="flex items-center gap-1.5"><CalendarDays size={14} /> {matches.filter(m => m.home_score !== null).length}/{matches.length} jugados</span>
+        </div>
       </div>
 
-      {/* Filters */}
-      <div className="flex gap-2 mb-6">
-        {(['all', 'pending', 'played'] as const).map(f => (
+      {/* Tabs */}
+      <div className="flex gap-2 mb-6 border-b border-white/10 pb-0">
+        {([
+          { key: 'matches', label: 'Partidos', icon: CalendarDays },
+          { key: 'players', label: 'Participantes', icon: Users },
+        ] as const).map(({ key, label, icon: Icon }) => (
           <button
-            key={f}
-            onClick={() => setFilter(f)}
-            className={`px-4 py-2 rounded-full text-sm font-medium transition-colors
-              ${filter === f ? 'bg-gold-500 text-pitch-900' : 'glass text-gray-400 hover:text-white'}`}
+            key={key}
+            onClick={() => setTab(key)}
+            className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors
+              ${tab === key
+                ? 'border-gold-500 text-gold-400'
+                : 'border-transparent text-gray-500 hover:text-white'
+              }`}
           >
-            {f === 'all' ? 'Todos' : f === 'pending' ? 'Pendientes' : 'Jugados'}
+            <Icon size={15} /> {label}
+            {key === 'players' && (
+              <span className={`text-xs px-1.5 py-0.5 rounded-full ${tab === key ? 'bg-gold-500/20 text-gold-400' : 'bg-white/10 text-gray-500'}`}>
+                {players.length}
+              </span>
+            )}
           </button>
         ))}
       </div>
 
-      {/* Match list */}
-      <div className="space-y-2">
+      {/* ── TAB: PARTICIPANTES ── */}
+      {tab === 'players' && (
+        <div className="glass rounded-2xl overflow-hidden">
+          {players.length === 0 ? (
+            <div className="text-center py-16 text-gray-500">
+              <Users size={40} className="mx-auto mb-3 opacity-30" />
+              <p>Aún no hay participantes registrados.</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/5">
+              {/* Header row */}
+              <div className="grid grid-cols-[2rem_1fr_auto_auto_auto_auto] gap-3 px-5 py-2.5 text-xs text-gray-500 uppercase tracking-wider">
+                <span>#</span>
+                <span>Jugador</span>
+                <span className="text-right hidden sm:block">Predicciones</span>
+                <span className="text-right">Puntos</span>
+                <span className="hidden sm:block">Desde</span>
+                <span>Rol</span>
+              </div>
+
+              {players.map((p, idx) => {
+                const isMe = p.id === player?.id
+                return (
+                  <div
+                    key={p.id}
+                    className={`grid grid-cols-[2rem_1fr_auto_auto_auto_auto] gap-3 items-center px-5 py-3.5 transition-colors
+                      ${isMe ? 'bg-gold-500/5' : 'hover:bg-white/3'}`}
+                  >
+                    {/* Rank */}
+                    <span className="text-sm font-bold text-gray-500">{idx + 1}</span>
+
+                    {/* Name */}
+                    <div className="min-w-0">
+                      <div className={`font-semibold truncate ${isMe ? 'text-gold-400' : 'text-white'}`}>
+                        {p.nickname}
+                        {isMe && <span className="ml-1.5 text-xs text-gold-600">(tú)</span>}
+                      </div>
+                    </div>
+
+                    {/* Prediction count */}
+                    <div className="hidden sm:flex items-center gap-1 text-sm text-gray-400">
+                      <Target size={13} className="text-gray-600" />
+                      {p.prediction_count}
+                    </div>
+
+                    {/* Points */}
+                    <div className="flex items-center gap-1 text-sm font-bold text-white">
+                      <Trophy size={13} className="text-gold-500" />
+                      {p.total_points}
+                    </div>
+
+                    {/* Join date */}
+                    <span className="hidden sm:block text-xs text-gray-500">
+                      {format(new Date(p.created_at), 'd MMM', { locale: es })}
+                    </span>
+
+                    {/* Admin toggle */}
+                    <div>
+                      {isMe ? (
+                        <span className="badge bg-gold-500/20 text-gold-400">Admin</span>
+                      ) : (
+                        <button
+                          onClick={() => toggleAdmin(p)}
+                          disabled={togglingAdmin === p.id}
+                          title={p.is_admin ? 'Quitar permisos de admin' : 'Hacer admin'}
+                          className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-medium transition-all
+                            ${p.is_admin
+                              ? 'bg-gold-500/20 text-gold-400 hover:bg-red-500/20 hover:text-red-400'
+                              : 'bg-white/5 text-gray-500 hover:bg-gold-500/20 hover:text-gold-400'
+                            } disabled:opacity-50`}
+                        >
+                          {togglingAdmin === p.id ? (
+                            <span className="w-3 h-3 border border-current border-t-transparent rounded-full animate-spin" />
+                          ) : p.is_admin ? (
+                            <><Shield size={11} /> Admin</>
+                          ) : (
+                            <><ShieldOff size={11} /> Jugador</>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── TAB: PARTIDOS ── */}
+      {tab === 'matches' && (
+        <>
+        {/* Filters */}
+        <div className="flex gap-2 mb-6">
+          {(['all', 'pending', 'played'] as const).map(f => (
+            <button
+              key={f}
+              onClick={() => setFilter(f)}
+              className={`px-4 py-2 rounded-full text-sm font-medium transition-colors
+                ${filter === f ? 'bg-gold-500 text-pitch-900' : 'glass text-gray-400 hover:text-white'}`}
+            >
+              {f === 'all' ? 'Todos' : f === 'pending' ? 'Pendientes' : 'Jugados'}
+            </button>
+          ))}
+        </div>
+
+        {/* Match list */}
+        <div className="space-y-2">
         {filtered.map(match => (
           <div
             key={match.id}
@@ -202,7 +371,9 @@ export function Admin() {
             </div>
           </div>
         ))}
-      </div>
+        </div>
+        </>
+      )}
 
       {/* Modal: Enter result */}
       {selected && (
